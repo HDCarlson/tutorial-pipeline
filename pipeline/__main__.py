@@ -352,6 +352,27 @@ def batch(
 
 
 @app.command()
+def thumbnail(names: list[str] = typer.Argument(
+        None, help="Project name(s); omit for every video in the output folder")):
+    """(Re)make thumbnail.png for videos from their approved scripts (no Claude usage)."""
+    from .thumbnail import make_thumbnail
+
+    if names:
+        projects = [_load_project(n) for n in names]
+    else:
+        projects = [Project(d.name) for d in sorted(config.OUTPUT_DIR.iterdir())
+                    if d.is_dir() and (d / "storyboard.json").exists()] if config.OUTPUT_DIR.exists() else []
+    if not projects:
+        say("No approved videos found.")
+        raise typer.Exit(1)
+    for project in projects:
+        sb = Storyboard.model_validate_json(project.storyboard_json.read_text("utf-8"))
+        ok, msg = make_thumbnail(project, sb)
+        say(f"  {project.name}: " + (_rel(project.dir / "thumbnail.png") if ok
+                                     else f"[red]failed[/] {msg[-300:]}"))
+
+
+@app.command()
 def status(name: str = typer.Argument(..., help="Project name")):
     """Show each scene's code/render state."""
     project = _load_project(name)

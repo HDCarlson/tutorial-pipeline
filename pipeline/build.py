@@ -100,4 +100,11 @@ def build(project: Project, sb: Storyboard, quality: str, *, regen: set[str] = f
     if missing:
         say(f"[yellow]Missing scenes (not in the video): {', '.join(missing)}[/]")
     say(f"[bold green]Done:[/] {_rel(final)}  (+ {_rel(project.final_srt)})")
+
+    # ---- stage 5: thumbnail (local Manim render, no Claude call; never fails the build) ----
+    from .thumbnail import make_thumbnail
+
+    ok, msg = make_thumbnail(project, sb)
+    say(f"Thumbnail: {_rel(project.dir / 'thumbnail.png')}" if ok
+        else f"[yellow]Thumbnail failed (the video is fine):[/] {msg[-300:]}")
     return missing
