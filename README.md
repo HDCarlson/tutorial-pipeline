@@ -72,3 +72,7 @@ Developed and tested on Windows 11 (ARM64); the code is plain Python and should 
 
 Tests: `.venv\Scripts\python -m pytest`. Toolchain smoke test (no Claude):
 `.venv\Scripts\python -m manim -ql examples\hello_scene.py MainScene`.
+
+## License
+
+MIT - see [LICENSE](LICENSE).
