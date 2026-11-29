@@ -165,7 +165,7 @@ Each video lives in `output/<name>/` (or under `PIPELINE_OUTPUT_DIR` if you set 
 | `scenes/scene_NN.py` / `.log` | generated Manim code / render + auto-fix log |
 | `renders/scene_NN.mp4` | per-scene videos |
 | `final.mp4`, `final.srt` | the video and a subtitle file |
-| `thumbnail.png` | 1280x720 thumbnail: title, key equation, section number |
+| `thumbnail.png` | 1280x720 thumbnail: title and a key equation |
 | `usage.jsonl` | one line per Claude call: tokens used, step, model (see [Usage tracking](#usage-tracking)) |
 
 `output/batch_queue.json` holds the batch queue.
@@ -232,8 +232,7 @@ select fewer PDF pages, and keep scripts to fewer scenes (each scene is at least
   review the script and before any code is written. It costs one extra call per video ("script
   review" in `pipeline usage`); set `PIPELINE_SCRIPT_REVIEW=0` or pass `--no-review` to skip it.
 - **Thumbnail:** after assembling, `thumbnail.png` (1280x720) is rendered locally by Manim from the
-  script, with no Claude call: the video title, one key equation from the script, and a section badge
-  when the folder name starts with a section number (e.g. `5.4-Laplace-IVPs` gives `§5.4`). The layout is in
+  script, with no Claude call: the video title and one key equation from the script. The layout is in
   [pipeline_runtime/thumbnail_scene.py](pipeline_runtime/thumbnail_scene.py).
 - **Captions:** there is no voiceover. Every scene subclasses `EduScene`
   ([pipeline_runtime/style.py](pipeline_runtime/style.py)), whose `self.caption(text)` shows the caption

@@ -1,7 +1,7 @@
 """Thumbnail template, rendered as a single still frame (manim -s) by pipeline/thumbnail.py.
 
 Its content comes from the PIPELINE_THUMBNAIL environment variable, a JSON object with
-"title", "equation" (raw LaTeX, may be empty) and "badge" (e.g. a section number, may be empty).
+"title" and "equation" (raw LaTeX, may be empty).
 No Claude call is involved.
 """
 
@@ -9,8 +9,7 @@ import json
 import os
 import textwrap
 
-from manim import (DOWN, LEFT, ORIGIN, RIGHT, UP, Line, MathTex, RoundedRectangle, Scene, Text,
-                   VGroup, config)  # noqa: F401
+from manim import DOWN, LEFT, ORIGIN, UP, Line, MathTex, Scene, Text, VGroup, config
 
 from pipeline_runtime.style import ACCENT, BACKGROUND, LATEX_AVAILABLE, SECONDARY, TEXT_COLOR
 
@@ -52,12 +51,3 @@ class ThumbnailScene(Scene):
         content.move_to(ORIGIN).set_x(left_x + content.width / 2)
         self.add(content)
 
-        badge_text = (data.get("badge") or "").strip()
-        if badge_text:
-            label = Text(badge_text, font_size=40, weight="BOLD", color=BACKGROUND)
-            pill = RoundedRectangle(corner_radius=0.25, width=label.width + 0.6,
-                                    height=label.height + 0.4, fill_color=ACCENT,
-                                    fill_opacity=1, stroke_width=0)
-            badge = VGroup(pill, label.move_to(pill))
-            badge.to_corner(DOWN + RIGHT, buff=0.5)  # bottom: long titles reach the top-right
-            self.add(badge)

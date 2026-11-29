@@ -1,14 +1,13 @@
 """Make a 1280x720 thumbnail.png for a video from its script - locally, with no Claude call.
 
-The title, one key equation and (if the project name starts with one) a section number are laid
-out by pipeline_runtime/thumbnail_scene.py and rendered by Manim as a single frame.
+The title and one key equation are laid out by pipeline_runtime/thumbnail_scene.py and
+rendered by Manim as a single frame.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -35,20 +34,12 @@ def pick_equation(sb: Storyboard) -> str:
     return ""
 
 
-def badge_for(name: str) -> str:
-    """'5.1-5.2-Laplace-Transform' -> '§5.1-5.2'; names without a section number -> ''."""
-    m = re.match(r"(\d+(?:\.\d+)*(?:-\d+(?:\.\d+)+)?)(?:-|$)", name)
-    return f"§{m.group(1)}" if m and "." in m.group(1) else ""
-
-
 def make_thumbnail(project: Project, sb: Storyboard) -> tuple[bool, str]:
     """Render project/thumbnail.png. Returns (ok, message)."""
     media = project.media_dir / "thumbnail"
     env = dict(os.environ)
     env["PYTHONPATH"] = str(config.ROOT) + os.pathsep + env.get("PYTHONPATH", "")
-    env["PIPELINE_THUMBNAIL"] = json.dumps({
-        "title": sb.title, "equation": pick_equation(sb), "badge": badge_for(project.name),
-    })
+    env["PIPELINE_THUMBNAIL"] = json.dumps({"title": sb.title, "equation": pick_equation(sb)})
     cmd = [sys.executable, "-m", "manim", "render", "-s", "-r", "1280,720", "--format", "png",
            "--disable_caching", "--media_dir", str(media), str(TEMPLATE), "ThumbnailScene"]
     try:
