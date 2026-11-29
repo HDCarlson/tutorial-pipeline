@@ -9,11 +9,27 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_DIR = ROOT / "output"
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
-# Claude Code model alias used for every call ("opus", "sonnet", or a full model id).
-MODEL = os.environ.get("PIPELINE_MODEL", "opus")
+
+def _default_output_dir() -> Path:
+    """PIPELINE_OUTPUT_DIR > <repo>/output when run from a source checkout > ./output.
+
+    (After `pip install .` the code lives in site-packages, which is no place for videos.)
+    """
+    if env := os.environ.get("PIPELINE_OUTPUT_DIR"):
+        return Path(env).expanduser().resolve()
+    if (ROOT / "pyproject.toml").exists():
+        return ROOT / "output"
+    return Path.cwd() / "output"
+
+
+OUTPUT_DIR = _default_output_dir()
+
+# Claude Code model alias used for every call ("sonnet", "opus", or a full model id).
+# Sonnet is the default: every plan with Claude Code includes it, and it uses limits more slowly.
+MODEL = os.environ.get("PIPELINE_MODEL", "sonnet")
+FALLBACK_MODEL = "sonnet"  # used automatically if your plan can't use MODEL
 MAX_FIX_ATTEMPTS = 3
 CODEGEN_WORKERS = 2  # parallel `claude -p` calls; kept low for subscription rate limits
 RENDER_WORKERS = 2
@@ -56,6 +72,15 @@ def find_claude() -> str | None:
 
 def has_latex() -> bool:
     return bool(shutil.which("latex") and shutil.which("dvisvgm"))
+
+
+def has_ffmpeg() -> bool:
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+FFMPEG_HELP = ("ffmpeg (with ffprobe) is not on PATH; it is needed to join scenes into the final "
+               "video. Install it (Windows: winget install Gyan.FFmpeg, macOS: brew install ffmpeg, "
+               "Linux: your package manager), then open a new terminal.")
 
 
 @dataclass(frozen=True)

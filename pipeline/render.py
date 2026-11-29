@@ -88,7 +88,7 @@ def render_scene(
         state.update(stem, code_hash=file_hash(src))
     state.update(stem, render={"code_hash": file_hash(src), "quality": quality, "status": "failed"})
     say(f"  [red]{stem} still fails after {config.MAX_FIX_ATTEMPTS} fixes - skipped. "
-        f"See {log.relative_to(config.ROOT)}; edit the .py and run "
+        f"See {log}; edit the .py and run "
         f"`python -m pipeline resume {project.name} --from render --only {stem}`[/]")
     return False
 

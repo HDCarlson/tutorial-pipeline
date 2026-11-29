@@ -20,7 +20,7 @@ def create_storyboard(project: Project) -> Storyboard:
     )
     return ask_model(
         prompt, Storyboard, system=load_prompt("storyboard_system.md"), cwd=project.dir,
-        tools=["Read"], max_turns=READ_TURNS,
+        tools=["Read"], max_turns=READ_TURNS, stage="draft",
     )
 
 
@@ -40,5 +40,5 @@ def revise_storyboard(project: Project, current: Storyboard, instructions: str) 
     )
     return ask_model(
         prompt, Storyboard, system=load_prompt("storyboard_system.md"), cwd=project.dir,
-        tools=["Read"] if notes else [], max_turns=READ_TURNS,
+        tools=["Read"] if notes else [], max_turns=READ_TURNS, stage="revise",
     )

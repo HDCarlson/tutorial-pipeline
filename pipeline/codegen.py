@@ -77,6 +77,6 @@ def fix_scene(project: Project, sb: Storyboard, index: int, code: str, error: st
         "alternative. Return the complete corrected file.\n\n"
         f"```python\n{code}\n```\n\nError output (tail):\n```\n{error}\n```"
     )
-    fixed = ask_code(prompt, system=system_prompt(), cwd=project.dir)
+    fixed = ask_code(prompt, system=system_prompt(), cwd=project.dir, stage="fix")
     check_code(fixed)
     return fixed

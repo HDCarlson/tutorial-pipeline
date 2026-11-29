@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
@@ -11,15 +10,14 @@ import typer
 from rich.console import Console
 
 from . import config
-from .assemble import assemble
-from .codegen import generate_scene
+from . import usage as usage_mod
+from .build import build as _build
 from .config import Project
 from .ingest import import_notes
-from .llm import ClaudeError, UsageLimitError
+from .llm import UsageLimitError
 from .models import Storyboard
-from .render import needs_render, render_scene
 from .script_io import ScriptError, read_script, snapshot_version, write_script
-from .state import State, file_hash
+from .state import State
 from .storyboard import create_storyboard, revise_storyboard
 
 for _stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252 (mangles x², →)
@@ -28,7 +26,10 @@ for _stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252 (
     except (AttributeError, ValueError):
         pass
 
-app = typer.Typer(add_completion=False, help="Lecture notes -> reviewed script -> Manim video.")
+app = typer.Typer(
+    add_completion=False,
+    help="Lecture notes -> reviewed script -> Manim video. Run with no command to open the GUI.",
+)
 console = Console(highlight=False)
 say = console.print
 
@@ -41,9 +42,13 @@ def _rel(p: Path) -> str:
 
 
 def _preflight(need_render: bool = False) -> None:
-    if not config.find_claude():
-        say("[red]Claude Code CLI not found.[/] Install it and log in with your subscription, "
-            "or set CLAUDE_BIN to the claude executable.")
+    from .llm import check_claude_cli
+
+    if problem := check_claude_cli():
+        say(f"[red]{problem}[/]")
+        raise typer.Exit(1)
+    if need_render and not config.has_ffmpeg():
+        say(f"[red]{config.FFMPEG_HELP}[/]")
         raise typer.Exit(1)
     if need_render and not config.has_latex():
         say("[yellow]LaTeX (latex + dvisvgm) not found - scenes will be generated without "
@@ -84,87 +89,38 @@ def _scene_summary(sb: Storyboard) -> None:
         say(f"  {i:>2}. {s.title}  [dim]({len(s.captions)} captions, ~{s.est_seconds}s)[/]")
 
 
-# --------------------------------------------------------------------------------- build ----
-def build(project: Project, sb: Storyboard, quality: str, *, regen: set[str] = frozenset(),
-          only: set[str] | None = None, skip_codegen: bool = False, skip_render: bool = False) -> None:
-    state = State(project)
-    stems = [project.scene_stem(i) for i in range(len(sb.scenes))]
-    project.scenes_dir.mkdir(parents=True, exist_ok=True)
-
-    # scenes removed from the script: forget them and delete their generated files
-    for stale in state.drop_except(set(stems)):
-        for p in (project.scenes_dir / f"{stale}.py", project.renders_dir / f"{stale}.mp4",
-                  project.renders_dir / f"{stale}.captions.json"):
-            p.unlink(missing_ok=True)
-
-    # ---- stage 2: codegen (only scenes whose spec changed) ----
-    if not skip_codegen:
-        todo = [
-            i for i, stem in enumerate(stems)
-            if (only is None or stem in only) and (
-                stem in regen
-                or not (project.scenes_dir / f"{stem}.py").exists()
-                or state.scene(stem).get("spec_hash") != sb.scenes[i].spec_hash()
-            )
-        ]
-        if todo:
-            say(f"[bold]Writing Manim code[/] for {len(todo)} scene(s) via Claude...")
-        else:
-            say("Scene code is up to date (no script changes).")
-        with ThreadPoolExecutor(config.CODEGEN_WORKERS) as pool:
-            futs = {pool.submit(generate_scene, project, sb, i): i for i in todo}
-            try:
-                for fut in as_completed(futs):
-                    i = futs[fut]
-                    stem = stems[i]
-                    try:
-                        code = fut.result()
-                    except UsageLimitError:
-                        raise
-                    except ClaudeError as e:
-                        say(f"  [red]{stem}: code generation failed: {e}[/]")
-                        continue
-                    src = project.scenes_dir / f"{stem}.py"
-                    src.write_text(code, encoding="utf-8")
-                    state.update(stem, spec_hash=sb.scenes[i].spec_hash(), code_hash=file_hash(src),
-                                 render=None)
-                    say(f"  [green]wrote[/] {_rel(src)}")
-            except UsageLimitError:
-                pool.shutdown(cancel_futures=True)
-                raise
-
-    # ---- stage 3: render (only scenes whose code or quality changed) ----
-    if not skip_render:
-        todo = [
-            i for i, stem in enumerate(stems)
-            if (project.scenes_dir / f"{stem}.py").exists()
-            and ((only is not None and stem in only)
-                 or (only is None and needs_render(project, stem, quality, state)))
-        ]
-        if todo:
-            say(f"[bold]Rendering[/] {len(todo)} scene(s) at quality '{quality}'...")
-        with ThreadPoolExecutor(config.RENDER_WORKERS) as pool:
-            futs = [pool.submit(render_scene, project, sb, i, quality, state, say) for i in todo]
-            try:
-                for fut in as_completed(futs):
-                    fut.result()
-            except UsageLimitError:
-                pool.shutdown(cancel_futures=True)
-                raise
-
-    # ---- stage 4: assemble ----
-    say("[bold]Assembling[/] final video...")
-    final, missing = assemble(project, len(sb.scenes))
-    if missing:
-        say(f"[yellow]Missing scenes (not in the video): {', '.join(missing)}[/]")
-    say(f"[bold green]Done:[/] {_rel(final)}  (+ {_rel(project.final_srt)})")
+def _report_usage(project: Project, since: int) -> None:
+    """Print Claude usage of the step that just ran, and the project's running total."""
+    step = usage_mod.summary(project.dir, since)
+    if step.calls:
+        say(f"[dim]Claude usage for this step: {step.long()}[/]")
+        say(f"[dim]Total for {project.name} so far: {usage_mod.summary(project.dir).short()}[/]")
 
 
 # ------------------------------------------------------------------------------ commands ----
+@app.callback(invoke_without_command=True)
+def main(ctx: typer.Context):
+    """No command given -> open the GUI."""
+    if ctx.invoked_subcommand is None:
+        from .gui import run_gui
+
+        run_gui()
+
+
+@app.command()
+def gui():
+    """Open the graphical interface."""
+    from .gui import run_gui
+
+    run_gui()
+
+
+
 @app.command()
 def make(
     notes: Path = typer.Argument(..., help="Lecture notes (.pdf, .md or .txt)"),
     name: str = typer.Option(..., "--name", "-n", help="Project name (folder under output/)"),
+    pages: str = typer.Option("", "--pages", "-p", help="PDF pages to use, e.g. \"1-3, 5, 8-\" (default: all)"),
     force: bool = typer.Option(False, help="Overwrite an existing script.md"),
 ):
     """Read the notes and draft script.md. Stops for your review - nothing is rendered."""
@@ -174,12 +130,21 @@ def make(
         say(f"[red]{_rel(project.script_md)} already exists.[/] Use `revise`/`approve`, "
             "or --force to start over.")
         raise typer.Exit(1)
-    dest = import_notes(notes, project)
+    if project.script_md.exists():  # --force: keep the old script as a backup
+        say(f"Backed up the old script to {_rel(snapshot_version(project.script_md))}")
+    try:
+        dest = import_notes(notes, project, pages)
+    except (ValueError, FileNotFoundError) as e:
+        say(f"[red]{e}[/]")
+        raise typer.Exit(1)
     say(f"Reading {dest.name} and drafting the script with Claude (this can take a few minutes)...")
+    mark = usage_mod.marker(project.dir)
     try:
         sb = create_storyboard(project)
     except UsageLimitError as e:
         _limit_exit(e, project)
+    finally:
+        _report_usage(project, mark)
     write_script(project.script_md, sb, name)
     _scene_summary(sb)
     say(f"\n[bold]Review and edit:[/] {_rel(project.script_md)}")
@@ -197,10 +162,13 @@ def revise(
     project = _load_project(name)
     current = _read_script_or_exit(project)
     say("Revising the script with Claude...")
+    mark = usage_mod.marker(project.dir)
     try:
         new = revise_storyboard(project, current, instructions)
     except UsageLimitError as e:
         _limit_exit(e, project)
+    finally:
+        _report_usage(project, mark)
     backup = snapshot_version(project.script_md)
     write_script(project.script_md, new, name)
     changed = sum(
@@ -226,10 +194,13 @@ def approve(
     sb = _read_script_or_exit(project)
     project.storyboard_json.write_text(sb.model_dump_json(indent=1), encoding="utf-8")
     _scene_summary(sb)
+    mark = usage_mod.marker(project.dir)
     try:
-        build(project, sb, quality, regen=set(regen))
+        _build(project, sb, quality, regen=set(regen), say=say)
     except UsageLimitError as e:
         _limit_exit(e, project)
+    finally:
+        _report_usage(project, mark)
 
 
 @app.command()
@@ -248,11 +219,71 @@ def resume(
     sb = Storyboard.model_validate_json(project.storyboard_json.read_text("utf-8"))
     if from_ not in ("render", "assemble"):
         raise typer.BadParameter("--from must be 'render' or 'assemble'")
+    mark = usage_mod.marker(project.dir)
     try:
-        build(project, sb, quality, only=set(only) or None, skip_codegen=True,
-              skip_render=(from_ == "assemble"))
+        _build(project, sb, quality, only=set(only) or None, skip_codegen=True,
+              skip_render=(from_ == "assemble"), say=say)
     except UsageLimitError as e:
         _limit_exit(e, project)
+    finally:
+        _report_usage(project, mark)
+
+
+@app.command()
+def batch(
+    items: list[str] = typer.Argument(
+        None, help="Notes files to add to the queue. Use file.pdf@1-5 for a page range."),
+    split: int = typer.Option(0, "--split", help="Split each PDF into videos of N pages each"),
+    draft_only: bool = typer.Option(False, "--draft-only", help="Only draft scripts (review first)"),
+    parallel: int = typer.Option(5, "--parallel", "-j", min=1, max=5, help="Videos at once (1-5)"),
+    quality: str = typer.Option("m", "--quality", "-q", help="l | m | h | k"),
+    list_only: bool = typer.Option(False, "--list", help="Show the queue and exit"),
+    clear_finished: bool = typer.Option(False, "--clear-finished", help="Remove finished jobs from the queue"),
+):
+    """Make several videos in parallel (up to 5 at once) until done or the Claude usage limit.
+
+    Added items join the saved queue (output/batch_queue.json); every unfinished job in the
+    queue then runs. Run `batch` again with no items to continue after a usage limit.
+    """
+    from .batch import (FINISHED, BatchRunner, load_queue, make_job, parse_cli_item,
+                        save_queue, split_specs)
+    from .ingest import pdf_page_count
+
+    if quality not in config.QUALITY_FLAGS:
+        raise typer.BadParameter(f"quality must be one of {list(config.QUALITY_FLAGS)}")
+    jobs = load_queue()
+    if clear_finished:
+        jobs = [j for j in jobs if j.status not in FINISHED]
+        save_queue(jobs)
+    taken = {j.name for j in jobs}
+    for item in items or []:
+        path, pages = parse_cli_item(item)
+        try:
+            if split and not pages and path.suffix.lower() == ".pdf":
+                new = [make_job(path, spec, taken) for spec in split_specs(pdf_page_count(path), split)]
+            else:
+                new = [make_job(path, pages, taken)]
+        except (ValueError, FileNotFoundError) as e:
+            say(f"[red]{e}[/]")
+            raise typer.Exit(1)
+        jobs += new
+        for j in new:
+            say(f"  queued [bold]{j.name}[/]  ({path.name}, pages {j.label_pages()})")
+    save_queue(jobs)
+    if list_only or not jobs:
+        if not jobs:
+            say("The queue is empty. Add files: python -m pipeline batch a.pdf b.pdf lecture.pdf@1-5")
+        for j in jobs:
+            used = usage_mod.summary(j.project.dir).short()
+            say(f"  {j.name:<30} {Path(j.source).name:<24} pages {j.label_pages():<9} "
+                f"{used:>14}  {j.status}" + (f"  ({j.message})" if j.message else ""))
+        return
+    _preflight(need_render=not draft_only)
+    runner = BatchRunner(jobs, build_videos=not draft_only, parallel=parallel, quality=quality, say=say,
+                         on_update=lambda j: say(f"[dim]-> {j.name}: {j.status}[/]"))
+    runner.run()
+    if runner.limit_hit:
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -272,6 +303,50 @@ def status(name: str = typer.Argument(..., help="Project name")):
         say(f"  {stem}  {code:<10}  {r:<12}  {s.title}")
     if project.final_mp4.exists():
         say(f"Final video: {_rel(project.final_mp4)}")
+    say(f"Claude usage: {usage_mod.summary(project.dir).long()}")
+
+
+@app.command("usage")
+def usage_cmd(name: Optional[str] = typer.Argument(None, help="Project name (omit for all projects)")):
+    """Show how much Claude usage videos took (tokens per step, per video, and in total)."""
+    if name:
+        project = _load_project(name)
+        stages = usage_mod.by_stage(project.dir)
+        if not stages:
+            say("No Claude usage recorded for this project (projects made before usage tracking "
+                "was added have none).")
+            return
+        say(f"[bold]{name}[/]")
+        labels = {"draft": "draft script", "revise": "revisions", "codegen": "scene code",
+                  "fix": "render fixes"}
+        for stage, u in stages.items():
+            say(f"  {labels.get(stage, stage):<13} {u.calls:>3} call(s)  {u.short():>14}  "
+                f"~${u.cost_usd:.2f}")
+        say(f"  {'total':<13} {usage_mod.summary(project.dir).long()}")
+        return
+    rows = []
+    for d in sorted(p for p in config.OUTPUT_DIR.iterdir() if p.is_dir()) if config.OUTPUT_DIR.exists() else []:
+        u = usage_mod.summary(d)
+        if u.calls:
+            rows.append((d.name, u, (d / "final.mp4").exists()))
+    if not rows:
+        say("No Claude usage recorded yet.")
+        return
+    total = usage_mod.Usage()
+    say(f"  {'video':<32} {'calls':>5} {'tokens':>14} {'API value':>10}  finished")
+    for n, u, done in rows:
+        total = total + u
+        say(f"  {n:<32} {u.calls:>5} {u.short():>14} {'~$' + format(u.cost_usd, '.2f'):>10}  "
+            f"{'yes' if done else 'no'}")
+    say(f"  {'TOTAL':<32} {total.calls:>5} {total.short():>14} {'~$' + format(total.cost_usd, '.2f'):>10}")
+    finished = [u for _, u, done in rows if done]
+    if finished:
+        avg = sum((u.total_tokens for u in finished), 0) // len(finished)
+        say("")
+        say(f"Average per finished video: {usage_mod.fmt_tokens(avg)} tokens. Compare with "
+            "/usage in Claude Code to see what share of your plan's limit one video takes.")
+    say("[dim]API value = what these tokens would cost at API list prices; on a subscription you "
+        "are not billed this - it just makes videos comparable.[/]")
 
 
 if __name__ == "__main__":
