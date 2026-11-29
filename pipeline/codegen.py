@@ -42,7 +42,7 @@ def codegen_prompt(sb: Storyboard, index: int) -> str:
         f"{_outline(sb, index)}\n\n{position}\n\n"
         f"Write the Manim scene for scene {index + 1}. Its spec (JSON):\n"
         f"```json\n{spec.model_dump_json(indent=1)}\n```\n"
-        f"Target length: about {spec.est_seconds} seconds. "
+        f"Target length: at most about {spec.est_seconds} seconds - keep it moving, never pad. "
         f"There are {len(spec.captions)} caption beats; call self.caption() exactly that many times, in order."
     )
 
@@ -67,6 +67,25 @@ def generate_scene(project: Project, sb: Storyboard, index: int) -> str:
         )
         check_code(code)
     return code
+
+
+def pace_scene(project: Project, sb: Storyboard, index: int, code: str, problems: str) -> str:
+    """Rework a scene that renders fine but was measured as too static."""
+    prompt = (
+        f"{codegen_prompt(sb, index)}\n\n"
+        "The file below renders fine, but its rendered video was measured and is too static - "
+        "the picture sits still or barely moves for too long:\n\n"
+        f"{problems}\n\n"
+        "Rework the animation following the Pacing rules: fill each listed stretch with meaningful "
+        "motion tied to the caption shown at that time (build, transform, highlight, sweep a "
+        "tracker, update a readout), drop or shorten waits, and size continuous animations with "
+        "self.reading_time_left(). Keep every self.caption() text verbatim and in order, keep the "
+        "content and everything that already works. Return the complete file.\n\n"
+        f"```python\n{code}\n```"
+    )
+    reworked = ask_code(prompt, system=system_prompt(), cwd=project.dir, stage="pacing")
+    check_code(reworked)
+    return reworked
 
 
 def fix_scene(project: Project, sb: Storyboard, index: int, code: str, error: str) -> str:

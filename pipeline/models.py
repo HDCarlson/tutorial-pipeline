@@ -53,6 +53,12 @@ class SceneSpec(_Strict):
     def _norm_math(cls, v: list[str]) -> list[str]:
         return [one_line(m) for m in v if one_line(m)]
 
+    def estimated_seconds(self, first_scene: bool = False) -> float:
+        """Expected rendered length, from caption reading times (more reliable than est_seconds)."""
+        from pipeline_runtime.timing import estimate_scene_seconds
+
+        return estimate_scene_seconds([c.text for c in self.captions], first_scene)
+
     def spec_hash(self) -> str:
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:16]
 
@@ -66,3 +72,16 @@ class Storyboard(_Strict):
     @classmethod
     def _norm(cls, v: str) -> str:
         return one_line(v)
+
+    def estimated_seconds(self) -> float:
+        return sum(s.estimated_seconds(i == 0) for i, s in enumerate(self.scenes))
+
+    def beat_count(self) -> int:
+        return sum(len(s.captions) for s in self.scenes)
+
+
+class ScriptReview(_Strict):
+    """The second-opinion editor's answer: what it found, and the improved storyboard."""
+    issues: list[str] = Field(description="Each problem found and the change made, one short line "
+                                          "each. Empty if the script needed no changes.")
+    storyboard: Storyboard

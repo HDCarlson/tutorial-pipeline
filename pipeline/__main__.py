@@ -18,7 +18,7 @@ from .llm import UsageLimitError
 from .models import Storyboard
 from .script_io import ScriptError, read_script, snapshot_version, write_script
 from .state import State
-from .storyboard import create_storyboard, revise_storyboard
+from .storyboard import create_storyboard, parse_minutes, review_storyboard, revise_storyboard
 
 for _stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252 (mangles x², →)
     try:
@@ -83,10 +83,11 @@ def _limit_exit(e: UsageLimitError, project: Project) -> None:
 
 
 def _scene_summary(sb: Storyboard) -> None:
-    total = sum(s.est_seconds for s in sb.scenes)
+    total = round(sb.estimated_seconds())
     say(f"[bold]{sb.title}[/] - {len(sb.scenes)} scenes, ~{total // 60}m{total % 60:02d}s")
     for i, s in enumerate(sb.scenes, 1):
-        say(f"  {i:>2}. {s.title}  [dim]({len(s.captions)} captions, ~{s.est_seconds}s)[/]")
+        say(f"  {i:>2}. {s.title}  [dim]({len(s.captions)} captions, "
+            f"~{round(s.estimated_seconds(i == 1))}s)[/]")
 
 
 def _report_usage(project: Project, since: int) -> None:
@@ -121,9 +122,17 @@ def make(
     notes: Path = typer.Argument(..., help="Lecture notes (.pdf, .md or .txt)"),
     name: str = typer.Option(..., "--name", "-n", help="Project name (folder under output/)"),
     pages: str = typer.Option("", "--pages", "-p", help="PDF pages to use, e.g. \"1-3, 5, 8-\" (default: all)"),
+    minutes: str = typer.Option("", "--minutes", "-m",
+                                help="Target video length in minutes, e.g. 5-7 (default: Claude decides)"),
     force: bool = typer.Option(False, help="Overwrite an existing script.md"),
+    review: bool = typer.Option(config.SCRIPT_REVIEW, "--review/--no-review",
+                                help="Have a second Claude agent check the draft for clarity and flow"),
 ):
     """Read the notes and draft script.md. Stops for your review - nothing is rendered."""
+    try:
+        target = parse_minutes(minutes)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
     _preflight()
     project = Project(name)
     if project.script_md.exists() and not force:
@@ -140,7 +149,7 @@ def make(
     say(f"Reading {dest.name} and drafting the script with Claude (this can take a few minutes)...")
     mark = usage_mod.marker(project.dir)
     try:
-        sb = create_storyboard(project)
+        sb = create_storyboard(project, target, say=say, review=review)
     except UsageLimitError as e:
         _limit_exit(e, project)
     finally:
@@ -178,6 +187,35 @@ def revise(
     _scene_summary(new)
     say(f"\nUpdated {_rel(project.script_md)} ({changed} scene(s) changed; "
         f"{len(current.scenes)} -> {len(new.scenes)} scenes). Previous version: {_rel(backup)}")
+
+
+@app.command("review")
+def review_cmd(
+    name: str = typer.Argument(..., help="Project name"),
+    minutes: str = typer.Option("", "--minutes", "-m",
+                                help="Keep the script within this length in minutes, e.g. 5-7"),
+):
+    """Have a second Claude agent check script.md for ease of understanding and flow, and fix it."""
+    try:
+        target = parse_minutes(minutes)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
+    _preflight()
+    project = _load_project(name)
+    current = _read_script_or_exit(project)
+    mark = usage_mod.marker(project.dir)
+    try:
+        new = review_storyboard(project, current, target, say=say)
+    except UsageLimitError as e:
+        _limit_exit(e, project)
+    finally:
+        _report_usage(project, mark)
+    if new is current:
+        return
+    backup = snapshot_version(project.script_md)
+    write_script(project.script_md, new, name)
+    _scene_summary(new)
+    say(f"\nUpdated {_rel(project.script_md)}. Previous version: {_rel(backup)}")
 
 
 @app.command()
@@ -239,6 +277,15 @@ def batch(
     quality: str = typer.Option("m", "--quality", "-q", help="l | m | h | k"),
     list_only: bool = typer.Option(False, "--list", help="Show the queue and exit"),
     clear_finished: bool = typer.Option(False, "--clear-finished", help="Remove finished jobs from the queue"),
+    minutes: str = typer.Option("", "--minutes", "-m",
+                                help="Target length of each added video in minutes, e.g. 5-7"),
+    instructions: str = typer.Option("", "--instructions",
+                                     help="Extra requirements for the added videos' scripts, e.g. "
+                                          "a required structure"),
+    names: list[str] = typer.Option([], "--name",
+                                    help="Folder name for each added item, in order (repeat per item)"),
+    review: bool = typer.Option(config.SCRIPT_REVIEW, "--review/--no-review",
+                                help="Have a second Claude agent check each draft for clarity and flow"),
 ):
     """Make several videos in parallel (up to 5 at once) until done or the Claude usage limit.
 
@@ -251,12 +298,18 @@ def batch(
 
     if quality not in config.QUALITY_FLAGS:
         raise typer.BadParameter(f"quality must be one of {list(config.QUALITY_FLAGS)}")
+    try:
+        parse_minutes(minutes)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
     jobs = load_queue()
     if clear_finished:
         jobs = [j for j in jobs if j.status not in FINISHED]
         save_queue(jobs)
     taken = {j.name for j in jobs}
-    for item in items or []:
+    if names and (split or len(names) != len(items or [])):
+        raise typer.BadParameter("--name must be given once per item (and not with --split)")
+    for n_item, item in enumerate(items or []):
         path, pages = parse_cli_item(item)
         try:
             if split and not pages and path.suffix.lower() == ".pdf":
@@ -266,9 +319,21 @@ def batch(
         except (ValueError, FileNotFoundError) as e:
             say(f"[red]{e}[/]")
             raise typer.Exit(1)
+        for j in new:
+            j.minutes = minutes.strip()
+            j.instructions = instructions.strip()
+        if names:
+            wanted = names[n_item].strip().replace("/", "-").replace("\\", "-")
+            if not wanted or wanted in taken - {new[0].name} or (config.OUTPUT_DIR / wanted).exists():
+                say(f"[red]Name {wanted!r} is empty or already used.[/]")
+                raise typer.Exit(1)
+            taken.discard(new[0].name)
+            taken.add(wanted)
+            new[0].name = wanted
         jobs += new
         for j in new:
-            say(f"  queued [bold]{j.name}[/]  ({path.name}, pages {j.label_pages()})")
+            length = f", {j.minutes} min" if j.minutes else ""
+            say(f"  queued [bold]{j.name}[/]  ({path.name}, pages {j.label_pages()}{length})")
     save_queue(jobs)
     if list_only or not jobs:
         if not jobs:
@@ -280,7 +345,7 @@ def batch(
         return
     _preflight(need_render=not draft_only)
     runner = BatchRunner(jobs, build_videos=not draft_only, parallel=parallel, quality=quality, say=say,
-                         on_update=lambda j: say(f"[dim]-> {j.name}: {j.status}[/]"))
+                         review=review, on_update=lambda j: say(f"[dim]-> {j.name}: {j.status}[/]"))
     runner.run()
     if runner.limit_hit:
         raise typer.Exit(2)
@@ -317,8 +382,8 @@ def usage_cmd(name: Optional[str] = typer.Argument(None, help="Project name (omi
                 "was added have none).")
             return
         say(f"[bold]{name}[/]")
-        labels = {"draft": "draft script", "revise": "revisions", "codegen": "scene code",
-                  "fix": "render fixes"}
+        labels = {"draft": "draft script", "review": "script review", "revise": "revisions", "codegen": "scene code",
+                  "fix": "render fixes", "pacing": "pacing rework"}
         for stage, u in stages.items():
             say(f"  {labels.get(stage, stage):<13} {u.calls:>3} call(s)  {u.short():>14}  "
                 f"~${u.cost_usd:.2f}")

@@ -25,7 +25,7 @@ from .config import Project
 from .ingest import SUPPORTED, parse_pages, pdf_page_count
 from .llm import UsageLimitError
 from .script_io import ScriptError, read_script, write_script
-from .storyboard import create_storyboard
+from .storyboard import create_storyboard, parse_minutes
 
 MAX_PARALLEL = 5
 
@@ -46,6 +46,8 @@ class Job:
     name: str             # project folder under output/
     source: str           # absolute path of the notes file
     pages: str = ""       # PDF page selection like "1-5, 8"; "" = whole file
+    minutes: str = ""     # target video length like "5-7"; "" = Claude decides
+    instructions: str = ""  # extra requirements for the script (structure, focus, ...)
     status: str = QUEUED
     message: str = ""
 
@@ -130,8 +132,9 @@ class BatchRunner:
 
     def __init__(self, jobs: list[Job], *, build_videos: bool, parallel: int, quality: str,
                  say: Callable[[str], None] = print,
-                 on_update: Callable[[Job], None] | None = None):
+                 on_update: Callable[[Job], None] | None = None, review: bool | None = None):
         self.jobs = jobs
+        self.review = review  # second-agent script review; None = config.SCRIPT_REVIEW
         self.build_videos = build_videos
         self.parallel = max(1, min(MAX_PARALLEL, parallel))
         self.quality = quality
@@ -200,7 +203,8 @@ class BatchRunner:
 
                 import_notes(Path(job.source), project, job.pages or None)
                 log("Claude is drafting the script...")
-                sb = create_storyboard(project)
+                sb = create_storyboard(project, parse_minutes(job.minutes), say=log,
+                                       instructions=job.instructions, review=self.review)
                 write_script(project.script_md, sb, job.name)
                 log(f"script drafted: {len(sb.scenes)} scenes -> {project.script_md}")
             if not self.build_videos:

@@ -132,5 +132,5 @@ def by_stage(project_dir: Path) -> dict[str, Usage]:
     stages: dict[str, list[dict]] = {}
     for r in load(project_dir):
         stages.setdefault(r.get("stage", "other"), []).append(r)
-    order = ["draft", "revise", "codegen", "fix"]
+    order = ["draft", "review", "revise", "codegen", "fix", "pacing"]
     return {s: Usage.of(stages[s]) for s in sorted(stages, key=lambda s: (order.index(s) if s in order else 9, s))}

@@ -60,7 +60,7 @@ def test_runner_parallel_and_usage_limit(out, monkeypatch):
     running, peak, lock = 0, 0, threading.Lock()
     calls = []
 
-    def fake_storyboard(project):
+    def fake_storyboard(project, *args, **kwargs):
         nonlocal running, peak
         with lock:
             running += 1
@@ -92,7 +92,7 @@ def test_runner_parallel_and_usage_limit(out, monkeypatch):
     # queue persisted; running again skips drafted jobs and resumes paused ones
     assert [j.status for j in load_queue()] == statuses
     calls.clear()
-    def counting(project):
+    def counting(project, *args, **kwargs):
         calls.append(project.name)
         return _ok()
 
@@ -115,7 +115,7 @@ def test_failed_job_does_not_stop_batch(out, monkeypatch):
     taken: set[str] = set()
     jobs = [make_job(pdf, "1", taken), make_job(pdf, "2", taken)]
 
-    def sb(project):
+    def sb(project, *args, **kwargs):
         if project.name.endswith("p1"):
             raise RuntimeError("boom")
         return _ok()

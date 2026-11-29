@@ -6,7 +6,7 @@ Claude writes the script and the [Manim Community](https://www.manim.community/)
 each script before it is rendered, or queue many videos and build them in parallel.
 
 ```
-notes.pdf --draft--> script.md --(you edit / revise)--> approve --> scenes/*.py --> renders/*.mp4 --> final.mp4 + final.srt
+notes.pdf --draft--> second-agent review --> script.md --(you edit / revise)--> approve --> scenes/*.py --> renders/*.mp4 --> final.mp4 + final.srt
 ```
 
 All commands below are run from the project folder. Setup is at the [end](#setup).
@@ -26,8 +26,13 @@ The window has two tabs. Progress for both is shown in the log at the bottom.
    Shift-click for a range, Ctrl-click to add/remove single pages, or type a range like `2-5, 8`
    and press Enter. **All** / **None** select everything / nothing. Only the selected pages are sent
    to Claude.
-3. Check the **Project name** (it becomes the folder `output/<name>/`) and click
-   **Draft script with Claude**. After a minute or two the script opens in your text editor.
+3. Check the **Project name** (it becomes the folder `output/<name>/`), optionally enter a
+   **Length (min)** such as `5-7`, and click **Draft script with Claude**. After a minute or two the
+   script opens in your text editor. With a length set, Claude uses as many scenes as the material
+   needs to fill it, and the script's estimated length is checked and adjusted automatically (see
+   [Video length](#video-length)). Before it opens, a second Claude agent has already checked
+   it for clarity and flow and fixed what it found; its notes are in `review.md` in the project folder
+   (see [How it works](#how-it-works)).
 4. Review it. Either edit and save the file yourself, or type a request such as
    `make scene 2 simpler` and click **Revise with Claude** (the previous version is kept as a backup).
 5. Pick a **Quality** and click **Approve & build video**. The video opens when it is done.
@@ -53,6 +58,8 @@ The window has two tabs. Progress for both is shown in the log at the bottom.
        to *Draft scripts + build videos* and click **Run queue** again to build them. Your edited
        scripts are used as they are.
    - **At once**: how many videos are made at the same time, 1-5 (default 5).
+   - **Length (min)**: target length such as `5-7` for the videos you add *after* setting it
+     (shown in the table's **Length** column; empty = Claude decides).
    - **Quality**: video resolution (Draft 480p is quickest to check results).
 3. Click **Run queue**. The **Status** column shows each video's progress
    (`queued`, `drafting script`, `script ready`, `building video`, `done`, `failed` or
@@ -78,9 +85,15 @@ The same features are available without the GUI.
 ```powershell
 # 1. Draft the script (stops here for review). --pages is optional (PDF only).
 .venv\Scripts\python -m pipeline make path\to\notes.pdf --name lesson1 --pages "2-5, 8"
+#    Optional target length: --minutes 5-7 (or e.g. --minutes 6)
+
+#    The draft is automatically checked by a second Claude agent for clarity and flow
+#    (see review.md); skip that with --no-review.
 
 # 2. Review output\lesson1\script.md: edit it by hand, and/or ask Claude:
 .venv\Scripts\python -m pipeline revise lesson1 "add a numeric example to scene 3"
+#    After hand edits, you can run the clarity/flow check again (optionally keeping a length):
+.venv\Scripts\python -m pipeline review lesson1 --minutes 5-7
 
 # 3. Build the video (quality: l = 480p draft, m = 720p default, h = 1080p, k = 4K)
 .venv\Scripts\python -m pipeline approve lesson1 --quality m
@@ -107,8 +120,22 @@ The same features are available without the GUI.
 # Split a PDF into one video per 5 pages:
 .venv\Scripts\python -m pipeline batch textbook.pdf --split 5
 
-# Options: --draft-only (scripts only, review first), -j/--parallel 1-5 (default 5), -q/--quality l|m|h|k
+# Options: --draft-only (scripts only, review first), -j/--parallel 1-5 (default 5),
+#          -q/--quality l|m|h|k, -m/--minutes 5-7 (target length of the videos being added),
+#          --no-review (skip the second-agent script check)
 .venv\Scripts\python -m pipeline batch week1.pdf week2.pdf --draft-only -j 3
+.venv\Scripts\python -m pipeline batch "notes.pdf@1-12" "notes.pdf@13-22" --minutes 5-7 -j 2
+
+# Choose each video's folder name (one --name per item, in order) and give the scripts extra
+# requirements, e.g. a fixed structure:
+.venv\Scripts\python -m pipeline batch ch3.pdf ch5.pdf --name "3.3-Linear-Systems" --name "5.1-Laplace" `
+    --minutes 7.5 --instructions "Intro, then a quick proof, then properties, then examples to fill the time."
+
+# Keep a separate queue and output folder (e.g. per course) with PIPELINE_OUTPUT_DIR:
+$env:PIPELINE_OUTPUT_DIR = "output\diffeq"; .venv\Scripts\python -m pipeline batch --list
+
+# Run the queue later, e.g. after your usage limit resets: add `-m pipeline batch` (with your options)
+# as an action in Windows Task Scheduler, with "Wake the computer to run this task" enabled.
 
 # Continue the saved queue (e.g. after a usage limit, or to build after --draft-only):
 .venv\Scripts\python -m pipeline batch
@@ -123,12 +150,13 @@ is reached the command exits with code 2; run `batch` again later to continue.
 
 ## Output files
 
-Each video lives in `output/<name>/`:
+Each video lives in `output/<name>/` (or under `PIPELINE_OUTPUT_DIR` if you set it):
 
 | file | what |
 |---|---|
 | `script.md` | the editable script (captions + visual cues per scene) |
-| `script.vN.md` | backups taken before each revise / re-draft |
+| `script.vN.md` | backups taken before each revise / re-draft / review |
+| `review.md`, `script.draft.md` | what the script reviewer found and changed, and the script before its review |
 | `notes.pdf` (or `.md`/`.txt`) | the notes Claude read (only the selected pages) |
 | `storyboard.json` | the last *approved* script |
 | `scenes/scene_NN.py` / `.log` | generated Manim code / render + auto-fix log |
@@ -137,6 +165,20 @@ Each video lives in `output/<name>/`:
 | `usage.jsonl` | one line per Claude call: tokens used, step, model (see [Usage tracking](#usage-tracking)) |
 
 `output/batch_queue.json` holds the batch queue.
+
+## Video length
+
+Without a target, Claude chooses the length from how much the notes cover (usually 2-8 minutes).
+With a target (`--minutes 5-7`, or the **Length (min)** fields in the GUI):
+
+1. Claude is told the target and roughly how many caption beats that takes (a beat of a ~12-word
+   caption is about 5 seconds), and uses as many scenes as the material needs.
+2. The drafted script's length is estimated from its captions (reading time at 3 words/s, which is
+   what the finished video tracks closely). If it falls outside the range, Claude is asked to make it
+   longer (more depth and examples from the notes, no filler) or shorter, up to two times.
+3. Script summaries show the estimate, e.g. `12 scenes, ~6m05s`.
+
+Longer videos cost proportionally more Claude usage (one scene-code call per scene).
 
 ## Usage tracking
 
@@ -177,10 +219,29 @@ select fewer PDF pages, and keep scripts to fewer scenes (each scene is at least
 - **Usage limits vs. hiccups:** a subscription usage limit stops the run cleanly (see above).
   Short-lived errors such as rate limiting from many parallel calls, overloaded servers or network
   blips are retried automatically (after 20 s, 60 s and 180 s) instead of stopping anything.
+- **Script review (second agent):** after drafting (and length fitting), a separate Claude call
+  with an editor's brief ([pipeline/prompts/script_review_system.md](pipeline/prompts/script_review_system.md))
+  reads the script as a first-time student would: terms and notation defined before use, no logical
+  jumps, one idea per caption, correct worked examples (checked against the notes), visuals that
+  match the captions, and transitions between scenes. It makes targeted fixes while keeping the
+  length and any required structure, and writes its findings to `review.md`. This happens before you
+  review the script and before any code is written. It costs one extra call per video ("script
+  review" in `pipeline usage`); set `PIPELINE_SCRIPT_REVIEW=0` or pass `--no-review` to skip it.
 - **Captions:** there is no voiceover. Every scene subclasses `EduScene`
   ([pipeline_runtime/style.py](pipeline_runtime/style.py)), whose `self.caption(text)` shows the caption
   strip and guarantees reading time. Colours/layout live there too.
 - **Auto-fix:** if a scene fails to render, the traceback goes back to Claude (up to 3 times).
+- **Pacing (keeping videos dynamic):** Claude is instructed to keep something meaningful moving at
+  all times: short captions, motion during every caption, transforms instead of slide-like cuts, and
+  waits capped at 1 s by the runtime. After each scene renders, its frames are compared to measure
+  how long the picture is completely still or barely moving
+  ([pipeline/pacing.py](pipeline/pacing.py)). A scene that is still for more than 2 s at a time, or
+  too static overall, is sent back to Claude once with the exact timestamps and captions involved;
+  the reworked version is kept only if it measures as more dynamic. The log shows each scene's result
+  (e.g. `scene_03 pacing ok: longest still 0.8s, still 0%, low motion 31%`). A rework costs one
+  extra Claude call (shown as "pacing rework" in `pipeline usage`); set `PIPELINE_PACING_REWORK=0`
+  to only measure and report. Caption reading speed (`WORDS_PER_SECOND`, default 3 words/s) is set in
+  [pipeline_runtime/timing.py](pipeline_runtime/timing.py); lower it if captions feel rushed.
 - **Prompts:** [pipeline/prompts/storyboard_system.md](pipeline/prompts/storyboard_system.md) (teaching
   style) and [pipeline/prompts/manim_system.md](pipeline/prompts/manim_system.md) (animation rules).
 

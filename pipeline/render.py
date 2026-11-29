@@ -10,7 +10,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config
-from .codegen import fix_scene
+from . import pacing
+from .codegen import fix_scene, pace_scene
 from .config import Project
 from .llm import ClaudeError, UsageLimitError
 from .models import Storyboard
@@ -63,6 +64,74 @@ def run_manim(project: Project, stem: str, quality: str) -> tuple[bool, str]:
 def render_scene(
     project: Project, sb: Storyboard, index: int, quality: str, state: State, say=print
 ) -> bool:
+    """Render (with automatic error fixes), then check pacing and rework once if too static."""
+    if not _render_with_fixes(project, sb, index, quality, state, say):
+        return False
+    try:
+        _check_pacing(project, sb, index, quality, state, say)
+    except UsageLimitError:
+        raise
+    except Exception as e:  # a pacing problem must never lose a good render
+        _log(project.scenes_dir / f"{project.scene_stem(index)}.log", f"pacing check failed: {e!r}")
+    return True
+
+
+def _check_pacing(project: Project, sb: Storyboard, index: int, quality: str, state: State,
+                  say=print) -> None:
+    stem = project.scene_stem(index)
+    src = project.scenes_dir / f"{stem}.py"
+    mp4 = project.renders_dir / f"{stem}.mp4"
+    caps = project.renders_dir / f"{stem}.captions.json"
+    log = project.scenes_dir / f"{stem}.log"
+    if state.scene(stem).get("pacing_checked") == file_hash(src):
+        return  # this exact code was already checked (and reworked at most once)
+    before = pacing.analyze(mp4)
+    _log(log, "pacing: " + before.describe(pacing.load_captions(caps)))
+    if not before.needs_rework() or not config.PACING_REWORK:
+        flag = "ok" if not before.needs_rework() else "too static (rework disabled)"
+        say(f"  {stem} pacing {flag}: {before.summary()}")
+        state.update(stem, pacing_checked=file_hash(src), pacing=before.summary())
+        return
+
+    say(f"  [yellow]{stem} is too static ({before.summary()}) - asking Claude to make it more "
+        f"dynamic[/]")
+    old_code, old_render = src.read_text("utf-8"), dict(state.scene(stem).get("render") or {})
+    backups = {p: p.with_suffix(p.suffix + ".bak") for p in (mp4, caps) if p.exists()}
+    for p, b in backups.items():
+        shutil.copy2(p, b)
+    try:
+        new_code = pace_scene(project, sb, index, old_code,
+                              before.describe(pacing.load_captions(caps)))
+    except UsageLimitError:
+        raise
+    except ClaudeError as e:
+        _log(log, f"pacing rework failed: {e}")
+        state.update(stem, pacing_checked=file_hash(src), pacing=before.summary())
+        for b in backups.values():
+            b.unlink(missing_ok=True)
+        return
+    src.write_text(new_code, encoding="utf-8")
+    if _render_with_fixes(project, sb, index, quality, state, say, quiet=True):
+        after = pacing.analyze(mp4)
+        _log(log, "pacing after rework: " + after.describe(pacing.load_captions(caps)))
+        if after.score() < before.score():
+            say(f"  [green]{stem} reworked[/]: {before.summary()}  ->  {after.summary()}")
+            state.update(stem, pacing_checked=file_hash(src), pacing=after.summary())
+            for b in backups.values():
+                b.unlink(missing_ok=True)
+            return
+        say(f"  {stem}: the rework was not more dynamic ({after.summary()}) - keeping the original")
+    else:
+        say(f"  {stem}: the reworked version did not render - keeping the original")
+    src.write_text(old_code, encoding="utf-8")  # revert code, video and captions
+    for p, b in backups.items():
+        shutil.move(b, p)
+    state.update(stem, code_hash=file_hash(src), render=old_render,
+                 pacing_checked=file_hash(src), pacing=before.summary())
+
+
+def _render_with_fixes(project: Project, sb: Storyboard, index: int, quality: str, state: State,
+                       say=print, quiet: bool = False) -> bool:
     stem = project.scene_stem(index)
     src = project.scenes_dir / f"{stem}.py"
     log = project.scenes_dir / f"{stem}.log"
@@ -71,7 +140,8 @@ def render_scene(
         _log(log, f"render attempt {attempt + 1} ({'ok' if ok else 'FAILED'})\n{tail}")
         if ok:
             state.update(stem, render={"code_hash": file_hash(src), "quality": quality, "status": "ok"})
-            say(f"  [green]rendered[/] {stem}" + (f" (after {attempt} fix(es))" if attempt else ""))
+            if not quiet:
+                say(f"  [green]rendered[/] {stem}" + (f" (after {attempt} fix(es))" if attempt else ""))
             return True
         if attempt == config.MAX_FIX_ATTEMPTS:
             break
@@ -87,6 +157,8 @@ def render_scene(
         src.write_text(fixed, encoding="utf-8")
         state.update(stem, code_hash=file_hash(src))
     state.update(stem, render={"code_hash": file_hash(src), "quality": quality, "status": "failed"})
+    if quiet:
+        return False
     say(f"  [red]{stem} still fails after {config.MAX_FIX_ATTEMPTS} fixes - skipped. "
         f"See {log}; edit the .py and run "
         f"`python -m pipeline resume {project.name} --from render --only {stem}`[/]")

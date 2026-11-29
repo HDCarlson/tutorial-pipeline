@@ -31,6 +31,12 @@ OUTPUT_DIR = _default_output_dir()
 MODEL = os.environ.get("PIPELINE_MODEL", "sonnet")
 FALLBACK_MODEL = "sonnet"  # used automatically if your plan can't use MODEL
 MAX_FIX_ATTEMPTS = 3
+# After rendering, measure each scene's pacing and ask Claude once to rework scenes that are too
+# static (costs one extra Claude call per flagged scene). Set PIPELINE_PACING_REWORK=0 to only report.
+PACING_REWORK = os.environ.get("PIPELINE_PACING_REWORK", "1") != "0"
+# After drafting, a second, independent Claude call reviews the script for ease of understanding
+# and flow and fixes what it finds (one extra call per video). Set PIPELINE_SCRIPT_REVIEW=0 to skip.
+SCRIPT_REVIEW = os.environ.get("PIPELINE_SCRIPT_REVIEW", "1") != "0"
 CODEGEN_WORKERS = 2  # parallel `claude -p` calls; kept low for subscription rate limits
 RENDER_WORKERS = 2
 CLAUDE_TIMEOUT_S = 900

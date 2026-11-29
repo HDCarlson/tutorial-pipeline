@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import textwrap
 
@@ -47,15 +46,11 @@ CONTENT_TOP = 3.7
 CAPTION_Y = -3.25
 CAPTION_MAX_WIDTH = 12.5
 CAPTION_FONT_SIZE = 30
-WORDS_PER_SECOND = 2.6
-MIN_CAPTION_SECONDS = 2.0
+from .timing import MIN_CAPTION_SECONDS, WORDS_PER_SECOND, reading_time  # noqa: F401  (re-exported)
+# Explicit self.wait() calls in scenes are capped so a scene never just sits there.
+MAX_WAIT = 1.0
 
 LATEX_AVAILABLE = bool(shutil.which("latex") and shutil.which("dvisvgm"))
-
-
-def reading_time(text: str) -> float:
-    words = len(re.sub(r"\$[^$]*\$", " x ", text).split())
-    return max(MIN_CAPTION_SECONDS, words / WORDS_PER_SECOND + 0.6)
 
 
 def make_caption(text: str):
@@ -99,13 +94,25 @@ class EduScene(Scene):
         self._cap, self._cap_text = new, text
         self._cap_start, self._cap_min = start, reading_time(text)
 
+    def reading_time_left(self) -> float:
+        """Seconds until the current caption has been readable long enough (0 if it has).
+
+        Use it to size a continuous animation so it fills the caption instead of a still pause:
+            self.play(t.animate.set_value(5), run_time=max(1.5, self.reading_time_left()))
+        """
+        if self._cap is None:
+            return 0.0
+        return max(0.0, self._cap_start + self._cap_min - self.time)
+
     def hold_caption(self):
         """Wait until the current caption has been on screen for its minimum reading time."""
-        if self._cap is None:
-            return
-        remaining = self._cap_start + self._cap_min - self.time
+        remaining = self.reading_time_left()
         if remaining > 0.05:
-            self.wait(remaining)
+            Scene.wait(self, remaining)  # not capped: captions must stay readable
+
+    def wait(self, duration: float = 1.0, *args, **kwargs):
+        """Like Scene.wait, but capped at MAX_WAIT seconds to keep videos moving."""
+        return super().wait(min(duration, MAX_WAIT), *args, **kwargs)
 
     def clear_caption(self, run_time: float = 0.4):
         self.hold_caption()
@@ -122,7 +129,7 @@ class EduScene(Scene):
 
     def tear_down(self):
         self.hold_caption()
-        self.wait(0.5)
+        Scene.wait(self, 0.3)
         self._close_log_entry()
         self._cap = None
         log_path = os.environ.get("PIPELINE_CAPTION_LOG")

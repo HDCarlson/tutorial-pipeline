@@ -30,7 +30,7 @@ from .ingest import SUPPORTED, describe_pages, import_notes, parse_pages
 from . import llm
 from .llm import ClaudeError, UsageLimitError, check_claude_cli
 from .script_io import ScriptError, read_script, snapshot_version, write_script
-from .storyboard import create_storyboard, revise_storyboard
+from .storyboard import create_storyboard, parse_minutes, revise_storyboard
 
 QUALITIES = {
     "Draft (480p, fast)": "l",
@@ -309,10 +309,15 @@ class App:
         self.name_var = tk.StringVar()
         self.name_var.trace_add("write", lambda *a: self._refresh_all())
         ttk.Entry(f3, textvariable=self.name_var).grid(row=0, column=1, sticky="ew", **pad)
+        ttk.Label(f3, text="Length (min):").grid(row=0, column=2, sticky="w", **pad)
+        self.minutes_var = tk.StringVar()
+        ttk.Entry(f3, textvariable=self.minutes_var, width=7).grid(row=0, column=3, **pad)
         self.draft_btn = ttk.Button(f3, text="Draft script with Claude", command=self.draft)
-        self.draft_btn.grid(row=0, column=2, **pad)
+        self.draft_btn.grid(row=0, column=4, **pad)
         self.project_info = ttk.Label(f3, text="", foreground=GREY)
-        self.project_info.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
+        self.project_info.grid(row=1, column=0, columnspan=5, sticky="w", **pad)
+        ttk.Label(f3, text="Length: e.g. 5-7, or leave empty to let Claude decide.",
+                  foreground=GREY).grid(row=2, column=0, columnspan=5, sticky="w", **pad)
 
         f4 = ttk.LabelFrame(tab, text="3. Review, then build the video")
         f4.grid(row=3, column=0, sticky="ew", **pad)
@@ -359,11 +364,12 @@ class App:
         f.grid(row=1, column=0, sticky="nsew", **pad)
         f.columnconfigure(0, weight=1)
         f.rowconfigure(0, weight=1)
-        cols = ("name", "source", "pages", "usage", "status")
+        cols = ("name", "source", "pages", "minutes", "usage", "status")
         self.tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended", height=10)
         for c, label, width, stretch in (("name", "Video (folder in output/)", 240, True),
                                          ("source", "Notes file", 200, True),
                                          ("pages", "Pages", 90, False),
+                                         ("minutes", "Length", 70, False),
                                          ("usage", "Claude usage", 130, False),
                                          ("status", "Status", 230, True)):
             self.tree.heading(c, text=label)
@@ -386,6 +392,9 @@ class App:
         self.parallel_var = tk.IntVar(value=MAX_PARALLEL)
         ttk.Spinbox(opts, from_=1, to=MAX_PARALLEL, textvariable=self.parallel_var, width=4,
                     state="readonly").pack(side="left", padx=6)
+        ttk.Label(opts, text="Length (min):").pack(side="left", padx=(10, 0))
+        self.batch_minutes_var = tk.StringVar()
+        ttk.Entry(opts, textvariable=self.batch_minutes_var, width=6).pack(side="left", padx=6)
         ttk.Label(opts, text="Quality:").pack(side="left", padx=(10, 0))
         ttk.Combobox(opts, textvariable=self.quality_var, values=list(QUALITIES), state="readonly",
                      width=18).pack(side="left", padx=6)
@@ -487,7 +496,7 @@ class App:
         for iid in existing - wanted:
             self.tree.delete(iid)
         for j in self.jobs:
-            vals = (j.name, Path(j.source).name, j.label_pages(),
+            vals = (j.name, Path(j.source).name, j.label_pages(), j.minutes or "auto",
                     usage_mod.summary(j.project.dir).short(),
                     j.status + (f" - {j.message}" if j.message else ""))
             if j.name in existing:
@@ -585,8 +594,9 @@ class App:
             return
         try:
             pages = self.picker.spec()
+            target = parse_minutes(self.minutes_var.get())
         except ValueError as e:
-            messagebox.showwarning("Pages", str(e))
+            messagebox.showwarning("Check your input", str(e))
             return
         if project.script_md.exists() and not messagebox.askyesno(
             "Replace script?",
@@ -603,9 +613,9 @@ class App:
             used = f" (pages {pages})" if pages else ""
             self._say(f"Imported {notes.name}{used} -> {dest.name}")
             self._say("Claude is reading the notes and drafting the script (a minute or two)...")
-            sb = create_storyboard(project)
+            sb = create_storyboard(project, target, say=self._say)
             write_script(project.script_md, sb, project.name)
-            total = sum(s.est_seconds for s in sb.scenes)
+            total = round(sb.estimated_seconds())
             self._say(f"Drafted '{sb.title}': {len(sb.scenes)} scenes, about {total // 60}m{total % 60:02d}s")
             for i, s in enumerate(sb.scenes, 1):
                 self._say(f"  {i}. {s.title}")
@@ -678,10 +688,19 @@ class App:
 
     # ------------------------------------------------------------------------ batch actions --
     def _add_jobs(self, new: list[Job]):
+        try:
+            parse_minutes(self.batch_minutes_var.get())
+            minutes = self.batch_minutes_var.get().strip()
+        except ValueError as e:
+            messagebox.showwarning("Length", f"{e}\nThe videos were added without a target length.")
+            minutes = ""
+        for j in new:
+            j.minutes = minutes
         self.jobs += new
         save_queue(self.jobs)
         for j in new:
-            self.log(f"Queued {j.name} ({Path(j.source).name}, pages {j.label_pages()})")
+            length = f", {j.minutes} min" if j.minutes else ""
+            self.log(f"Queued {j.name} ({Path(j.source).name}, pages {j.label_pages()}{length})")
         self._refresh_all()
 
     def batch_add_files(self):

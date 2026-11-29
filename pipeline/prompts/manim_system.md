@@ -41,10 +41,30 @@ class MainScene(EduScene):
 - Smooth, purposeful motion: `Create`, `Write`, `FadeIn(m, shift=UP*0.3)`, `Transform`,
   `ReplacementTransform`, `TransformMatchingTex`, `Indicate`, `Circumscribe`, `GrowArrow`,
   `LaggedStart(..., lag_ratio=0.2)`, `ValueTracker` + `always_redraw` for continuous change.
-- run_time mostly 1-2 s per animation; add `self.wait(0.5-1.5)` after key reveals. Aim for the scene's
-  target length.
 - Scene 1 starts with `title_card(video_title, subtitle)` (a VGroup helper): `self.play(Write(card))`,
-  hold, then `FadeOut(card)` before the main content.
+  then `FadeOut(card, shift=UP)` (or transform it into the first content) - no long hold.
+
+## Pacing: keep it dynamic (most important style rule)
+Videos are judged on how alive they feel. A still frame with a caption is a slideshow - avoid it.
+After rendering, every scene is measured; scenes with still stretches are sent back for rework.
+- The picture must never be completely still for more than ~1 second. `self.wait()` is capped at
+  1 s by the runtime; use it rarely (at most once per caption, 0.3-0.8 s) and never to pad length.
+- The target length is an upper bound, not a goal. Tight and lively beats slow and padded.
+- Fill each caption's reading time with motion, not waiting. `self.reading_time_left()` returns
+  how long the current caption still needs to stay up; size the beat's last (continuous) animation
+  with it, e.g. `self.play(t.animate.set_value(3), run_time=max(1.5, self.reading_time_left()))`.
+  Otherwise the next `self.caption()` call will freeze the frame until the caption has been read.
+- Give every beat 2-4 animations that change something the caption talks about: build the diagram
+  step by step, move/transform objects, highlight the parts named in the caption one after another
+  (`Indicate`, `Circumscribe`, colour changes, `SurroundingRectangle`), update a live readout.
+- Make motion big enough to notice. A small dot creeping along a curve is not enough on its own: add
+  a trace (`TracedPath`), a moving tangent/secant, a growing area, a changing `DecimalNumber`, or
+  move/zoom the whole diagram (`group.animate.scale(1.3).shift(LEFT*2)`) to focus on the detail.
+- Prefer continuity over cuts: transform existing objects into the next state
+  (`ReplacementTransform`, `TransformMatchingTex`, `.animate`) instead of fading everything out and
+  building from scratch. Use `self.clear_content()` only when the topic really changes.
+- Typical run_time 0.6-1.5 s; 2-4 s only for continuous motion where something large changes
+  (a tracker sweeping a graph, a shape morphing). Use `LaggedStart` to reveal groups quickly.
 
 ## API reminders (Manim CE)
 - Text: `Text("plain", font_size=36)`; LaTeX math: `MathTex(r"e^{i\pi} + 1 = 0")`;
